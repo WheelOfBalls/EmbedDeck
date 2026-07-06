@@ -6,7 +6,6 @@ export type HistoryItem = EmbedItem & {
 };
 
 export const HISTORY_LIMIT = 24;
-export const HISTORY_STORAGE_KEY = "embeddeck.history.v1";
 
 export function createHistoryItem(item: EmbedItem, now = new Date()): HistoryItem {
   return {
@@ -21,22 +20,26 @@ export function addHistoryItem(history: HistoryItem[], item: HistoryItem): Histo
   return [item, ...withoutDuplicate].slice(0, HISTORY_LIMIT);
 }
 
-export function loadHistory(storage: Storage = window.localStorage): HistoryItem[] {
-  try {
-    const raw = storage.getItem(HISTORY_STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
+export function normalizeHistory(payload: unknown): HistoryItem[] {
+  const document = unwrapHistoryPayload(payload);
+  const maybeItems =
+    Array.isArray(document) ? document : document && typeof document === "object" ? (document as { items?: unknown }).items : [];
 
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isHistoryItem).slice(0, HISTORY_LIMIT) : [];
-  } catch {
+  if (!Array.isArray(maybeItems)) {
     return [];
   }
-}
 
-export function saveHistory(history: HistoryItem[], storage: Storage = window.localStorage): void {
-  storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, HISTORY_LIMIT)));
+  const seen = new Set<string>();
+  return [...maybeItems.filter(isHistoryItem)]
+    .sort((left, right) => Date.parse(right.addedAt) - Date.parse(left.addedAt))
+    .filter((item) => {
+      if (seen.has(item.src)) {
+        return false;
+      }
+      seen.add(item.src);
+      return true;
+    })
+    .slice(0, HISTORY_LIMIT);
 }
 
 function isHistoryItem(value: unknown): value is HistoryItem {
@@ -49,10 +52,28 @@ function isHistoryItem(value: unknown): value is HistoryItem {
     typeof candidate.id === "string" &&
     typeof candidate.addedAt === "string" &&
     typeof candidate.src === "string" &&
+    isHttpUrl(candidate.src) &&
+    !Number.isNaN(Date.parse(candidate.addedAt)) &&
     typeof candidate.provider === "string" &&
     typeof candidate.title === "string" &&
     (candidate.kind === "iframe" || candidate.kind === "video")
   );
+}
+
+function unwrapHistoryPayload(payload: unknown): unknown {
+  if (payload && typeof payload === "object" && "data" in payload) {
+    return (payload as { data?: unknown }).data;
+  }
+  return payload;
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
 }
 
 function stableId(value: string): string {

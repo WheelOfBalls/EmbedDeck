@@ -9,8 +9,8 @@ import {
   History,
   MonitorPlay,
   PictureInPicture2,
+  RefreshCw,
   ShieldCheck,
-  Trash2,
 } from "lucide-react";
 import {
   buildIframeAttributes,
@@ -21,12 +21,16 @@ import {
 import {
   addHistoryItem,
   createHistoryItem,
-  loadHistory,
-  saveHistory,
   type HistoryItem,
 } from "./lib/history";
 import { SAMPLE_EMBED } from "./lib/sampleEmbeds";
 import { canAttemptCast, castDirectVideo } from "./lib/cast";
+import {
+  fetchGlobalHistory,
+  getGlobalHistoryEndpoint,
+  publishGlobalHistoryItem,
+  type GlobalHistoryStatus,
+} from "./lib/globalHistory";
 
 type Capability = "ready" | "limited" | "native";
 
@@ -35,15 +39,29 @@ const EMPTY_COPY = "Paste an embed or video URL to start.";
 export default function App() {
   const [input, setInput] = useState("");
   const [current, setCurrent] = useState<HistoryItem | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>(() => loadHistory());
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<GlobalHistoryStatus>("offline");
   const [message, setMessage] = useState("Popups blocked for protected embeds.");
   const [error, setError] = useState("");
   const [protectionMode, setProtectionMode] = useState<ProtectionMode>("strict");
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
-    saveHistory(history);
-  }, [history]);
+    let ignore = false;
+
+    fetchGlobalHistory().then((result) => {
+      if (ignore) {
+        return;
+      }
+
+      setHistory(result.items);
+      setHistoryStatus(result.status);
+    });
+
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   const capabilityMode: Capability = useMemo(() => {
     if (!current) {
@@ -54,12 +72,26 @@ export default function App() {
   const protectionState: Capability =
     current?.kind === "iframe" && protectionMode === "compatible" ? "limited" : "ready";
 
+  async function syncGlobalHistory(item: HistoryItem) {
+    const result = await publishGlobalHistoryItem(getGlobalHistoryEndpoint(), item);
+    if (result.items.length) {
+      setHistory(result.items);
+    } else {
+      setHistory((items) => addHistoryItem(items, item));
+    }
+    setHistoryStatus(result.status);
+    if (result.status === "error") {
+      setMessage("Saved on this screen, but shared history could not sync.");
+    }
+  }
+
   function loadItem(rawInput = input) {
     try {
       const parsed = parseEmbedInput(rawInput);
       const item = createHistoryItem(parsed);
       setCurrent(item);
       setHistory((items) => addHistoryItem(items, item));
+      void syncGlobalHistory(item);
       setInput(rawInput);
       setError("");
       setMessage(
@@ -137,12 +169,11 @@ export default function App() {
     setMessage("Previous embed loaded.");
   }
 
-  function clearHistory() {
-    setHistory([]);
-    if (current) {
-      setCurrent(null);
-    }
-    setMessage("History cleared.");
+  async function refreshHistory() {
+    const result = await fetchGlobalHistory();
+    setHistory(result.items);
+    setHistoryStatus(result.status);
+    setMessage(result.status === "online" ? "Shared history refreshed." : "Shared history is not reachable.");
   }
 
   function updateProtectionMode(mode: ProtectionMode) {
@@ -268,10 +299,10 @@ export default function App() {
             <div className="rail-heading">
               <div>
                 <h2>Previous embeds</h2>
-                <p>{history.length ? `${history.length} saved locally` : "Local history"}</p>
+                <p>{historySummary(history.length, historyStatus)}</p>
               </div>
-              <button type="button" className="clear-button" onClick={clearHistory} title="Clear history">
-                <Trash2 size={17} />
+              <button type="button" className="clear-button" onClick={refreshHistory} title="Refresh shared history">
+                <RefreshCw size={17} />
               </button>
             </div>
             <div className="history-list">
@@ -294,7 +325,9 @@ export default function App() {
                   </button>
                 ))
               ) : (
-                <div className="empty-history">No previous embeds</div>
+                <div className="empty-history">
+                  {historyStatus === "offline" ? "Global history not configured" : "No previous embeds"}
+                </div>
               )}
             </div>
           </section>
@@ -302,6 +335,18 @@ export default function App() {
       </section>
     </main>
   );
+}
+
+function historySummary(count: number, status: GlobalHistoryStatus) {
+  if (status === "online") {
+    return count ? `${count} saved globally` : "Shared globally";
+  }
+
+  if (status === "error") {
+    return "Global sync unavailable";
+  }
+
+  return "Global history offline";
 }
 
 function Player({

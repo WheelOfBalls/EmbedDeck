@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addHistoryItem, createHistoryItem } from "../src/lib/history";
+import { addHistoryItem, createHistoryItem, normalizeHistory } from "../src/lib/history";
 
 describe("embed history", () => {
   it("deduplicates by source and keeps the newest item first", () => {
@@ -44,5 +44,41 @@ describe("embed history", () => {
     expect(state).toHaveLength(24);
     expect(state[0].src).toBe("https://cdn.example.com/35.mp4");
     expect(state[23].src).toBe("https://cdn.example.com/12.mp4");
+  });
+
+  it("normalizes unknown global history payloads", () => {
+    const state = normalizeHistory({
+      items: [
+        {
+          id: "new",
+          addedAt: "2026-07-06T01:00:00.000Z",
+          kind: "iframe",
+          src: "https://embed.st/embed/golf/23568/1",
+          provider: "Embed",
+          title: "Embed embed",
+        },
+        {
+          id: "old",
+          addedAt: "2026-07-06T00:00:00.000Z",
+          kind: "video",
+          src: "https://cdn.example.com/old.mp4",
+          provider: "Direct video",
+          title: "old.mp4",
+        },
+        {
+          id: "unsafe",
+          addedAt: "2026-07-06T02:00:00.000Z",
+          kind: "iframe",
+          src: "javascript:alert(1)",
+          provider: "Unsafe",
+          title: "Unsafe",
+        },
+        { id: "bad", addedAt: 5, src: "javascript:alert(1)" },
+      ],
+    });
+
+    expect(state).toHaveLength(2);
+    expect(state[0].provider).toBe("Embed");
+    expect(state[1].src).toBe("https://cdn.example.com/old.mp4");
   });
 });
