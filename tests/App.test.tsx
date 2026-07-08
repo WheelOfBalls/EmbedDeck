@@ -81,4 +81,88 @@ describe("EmbedDeck app", () => {
     expect(screen.getByTitle("Embed embed")).not.toHaveAttribute("sandbox");
     expect(screen.getByText(/compatibility mode/i)).toBeInTheDocument();
   });
+
+  it("finds Streamed matches and loads a selected stream into the protected player", async () => {
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+
+      if (url === "https://example.com/history") {
+        if ((init as RequestInit | undefined)?.method === "POST") {
+          return { ok: true, json: async () => ({ items: [] }) } as Response;
+        }
+        return { ok: true, json: async () => ({ items: [] }) } as Response;
+      }
+
+      if (url === "https://streamed.pk/api/sports") {
+        return {
+          ok: true,
+          json: async () => [
+            { id: "football", name: "Football" },
+            { id: "baseball", name: "Baseball" },
+          ],
+        } as Response;
+      }
+
+      if (url === "https://streamed.pk/api/matches/live") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "late",
+              title: "Late Baseball",
+              category: "baseball",
+              date: 3_000,
+              popular: false,
+              teams: null,
+              sources: [{ source: "golf", id: "2" }],
+            },
+            {
+              id: "portugal-spain",
+              title: "Portugal vs Spain",
+              category: "football",
+              date: 1_000,
+              popular: true,
+              teams: null,
+              sources: [{ source: "golf", id: "23568" }],
+            },
+          ],
+        } as Response;
+      }
+
+      if (url === "https://streamed.pk/api/stream/golf/23568") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "23568",
+              streamNo: 1,
+              language: "English",
+              hd: true,
+              embedUrl: "https://embed.st/embed/golf/23568/1",
+              source: "golf",
+            },
+          ],
+        } as Response;
+      }
+
+      throw new Error(`Unexpected fetch ${url}`);
+    }) as typeof fetch;
+
+    render(<App />);
+
+    fireEvent.click(screen.getByTitle(/find matches/i));
+    expect(await screen.findByText("Portugal vs Spain")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/sort matches/i), { target: { value: "title" } });
+    fireEvent.change(screen.getByLabelText(/sport filter/i), { target: { value: "football" } });
+    fireEvent.click(screen.getByRole("button", { name: /load portugal vs spain/i }));
+
+    const frame = await screen.findByTitle("Portugal vs Spain - English HD");
+    expect(frame).toHaveAttribute("src", "https://embed.st/embed/golf/23568/1");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation");
+    expect(screen.getByText(/strict popup blocking/i)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(globalThis.fetch).toHaveBeenCalledWith("https://example.com/history", expect.objectContaining({ method: "POST" })),
+    );
+  });
 });

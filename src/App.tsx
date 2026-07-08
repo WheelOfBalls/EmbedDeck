@@ -9,7 +9,9 @@ import {
   History,
   MonitorPlay,
   PictureInPicture2,
+  PlayCircle,
   RefreshCw,
+  Search,
   ShieldCheck,
 } from "lucide-react";
 import {
@@ -31,8 +33,23 @@ import {
   publishGlobalHistoryItem,
   type GlobalHistoryStatus,
 } from "./lib/globalHistory";
+import {
+  fetchStreamedMatches,
+  fetchStreamedSports,
+  fetchStreamsForMatch,
+  filterMatches,
+  formatMatchTime,
+  selectBestStream,
+  sortMatches,
+  streamToEmbedItem,
+  type MatchFeed,
+  type MatchSort,
+  type StreamedMatch,
+  type StreamedSport,
+} from "./lib/streamed";
 
 type Capability = "ready" | "limited" | "native";
+type MatchStatus = "idle" | "loading" | "ready" | "error";
 
 const EMPTY_COPY = "Paste an embed or video URL to start.";
 
@@ -44,6 +61,14 @@ export default function App() {
   const [message, setMessage] = useState("Popups blocked for protected embeds.");
   const [error, setError] = useState("");
   const [protectionMode, setProtectionMode] = useState<ProtectionMode>("strict");
+  const [sports, setSports] = useState<StreamedSport[]>([]);
+  const [matches, setMatches] = useState<StreamedMatch[]>([]);
+  const [matchFeed, setMatchFeed] = useState<MatchFeed>("live");
+  const [matchSort, setMatchSort] = useState<MatchSort>("soonest");
+  const [sportFilter, setSportFilter] = useState("");
+  const [matchQuery, setMatchQuery] = useState("");
+  const [matchStatus, setMatchStatus] = useState<MatchStatus>("idle");
+  const [loadingMatchId, setLoadingMatchId] = useState("");
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -71,6 +96,10 @@ export default function App() {
   }, [current]);
   const protectionState: Capability =
     current?.kind === "iframe" && protectionMode === "compatible" ? "limited" : "ready";
+  const visibleMatches = useMemo(
+    () => sortMatches(filterMatches(matches, sportFilter, matchQuery), matchSort),
+    [matches, matchQuery, matchSort, sportFilter],
+  );
 
   async function syncGlobalHistory(item: HistoryItem) {
     const result = await publishGlobalHistoryItem(getGlobalHistoryEndpoint(), item);
@@ -85,16 +114,22 @@ export default function App() {
     }
   }
 
+  function commitEmbedItem(parsed: EmbedItem, rawInput: string, nextMessage: string) {
+    const item = createHistoryItem(parsed);
+    setCurrent(item);
+    setHistory((items) => addHistoryItem(items, item));
+    void syncGlobalHistory(item);
+    setInput(rawInput);
+    setError("");
+    setMessage(nextMessage);
+  }
+
   function loadItem(rawInput = input) {
     try {
       const parsed = parseEmbedInput(rawInput);
-      const item = createHistoryItem(parsed);
-      setCurrent(item);
-      setHistory((items) => addHistoryItem(items, item));
-      void syncGlobalHistory(item);
-      setInput(rawInput);
-      setError("");
-      setMessage(
+      commitEmbedItem(
+        parsed,
+        rawInput,
         parsed.kind === "video"
           ? "Native controls ready."
           : protectionMode === "strict"
@@ -103,6 +138,45 @@ export default function App() {
       );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "That embed could not be loaded.");
+    }
+  }
+
+  async function findStreamedMatches(feed = matchFeed) {
+    try {
+      setMatchStatus("loading");
+      setError("");
+      const [nextSports, nextMatches] = await Promise.all([fetchStreamedSports(), fetchStreamedMatches(feed)]);
+      setSports(nextSports);
+      setMatches(nextMatches);
+      setMatchStatus("ready");
+      setMessage(nextMatches.length ? "Streamed matches ready." : "No Streamed matches found.");
+    } catch (caught) {
+      setMatchStatus("error");
+      setError(caught instanceof Error ? caught.message : "Streamed matches could not be loaded.");
+    }
+  }
+
+  async function loadStreamedMatch(match: StreamedMatch) {
+    try {
+      setLoadingMatchId(match.id);
+      setError("");
+      const stream = selectBestStream(await fetchStreamsForMatch(match));
+      if (!stream) {
+        throw new Error("No playable Streamed sources were found for this match.");
+      }
+
+      const parsed = streamToEmbedItem(match, stream);
+      commitEmbedItem(
+        parsed,
+        `<iframe src="${parsed.src}" allowfullscreen="yes" allow="encrypted-media; picture-in-picture;"></iframe>`,
+        protectionMode === "strict"
+          ? "Streamed match loaded with strict popup blocking. Use Compatible if the provider requires it."
+          : "Streamed match loaded in compatibility mode. Popup blocking depends on browser/provider.",
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "That Streamed match could not be loaded.");
+    } finally {
+      setLoadingMatchId("");
     }
   }
 
@@ -189,6 +263,17 @@ export default function App() {
     );
   }
 
+  function updateMatchFeed(value: string) {
+    if (!isMatchFeed(value)) {
+      return;
+    }
+
+    setMatchFeed(value);
+    if (matchStatus !== "idle") {
+      void findStreamedMatches(value);
+    }
+  }
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -267,6 +352,100 @@ export default function App() {
         </section>
 
         <aside className="control-rail" aria-label="Embed controls">
+          <section className="match-panel" aria-label="Streamed match finder">
+            <div className="rail-heading">
+              <div>
+                <h2>Find matches</h2>
+                <p>{matchSummary(visibleMatches.length, matches.length, matchStatus)}</p>
+              </div>
+              <button
+                type="button"
+                className="clear-button"
+                onClick={() => void findStreamedMatches()}
+                title="Find matches"
+              >
+                {matchStatus === "loading" ? <RefreshCw size={17} /> : <Search size={17} />}
+              </button>
+            </div>
+            <div className="match-controls">
+              <label>
+                Feed
+                <select aria-label="Match feed" value={matchFeed} onChange={(event) => updateMatchFeed(event.currentTarget.value)}>
+                  <option value="live">Live</option>
+                  <option value="today">Today</option>
+                  <option value="all">All</option>
+                  <option value="popular">Popular</option>
+                </select>
+              </label>
+              <label>
+                Sort
+                <select
+                  aria-label="Sort matches"
+                  value={matchSort}
+                  onChange={(event) => setMatchSort(event.currentTarget.value as MatchSort)}
+                >
+                  <option value="soonest">Soonest</option>
+                  <option value="popular">Popular first</option>
+                  <option value="sport">Sport</option>
+                  <option value="title">Title</option>
+                </select>
+              </label>
+            </div>
+            <div className="match-controls">
+              <label>
+                Sport
+                <select aria-label="Sport filter" value={sportFilter} onChange={(event) => setSportFilter(event.currentTarget.value)}>
+                  <option value="">All sports</option>
+                  {sports.map((sport) => (
+                    <option key={sport.id} value={sport.id}>
+                      {sport.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Search
+                <input
+                  aria-label="Search matches"
+                  value={matchQuery}
+                  onChange={(event) => setMatchQuery(event.currentTarget.value)}
+                  placeholder="Team or match"
+                />
+              </label>
+            </div>
+            <div className="match-list">
+              {visibleMatches.length ? (
+                visibleMatches.map((match) => (
+                  <button
+                    type="button"
+                    className="match-item"
+                    key={match.id}
+                    onClick={() => void loadStreamedMatch(match)}
+                    disabled={!match.sources.length || loadingMatchId === match.id}
+                    aria-label={`Load ${match.title}`}
+                  >
+                    <span className="match-icon" aria-hidden="true">
+                      {loadingMatchId === match.id ? <RefreshCw size={17} /> : <PlayCircle size={17} />}
+                    </span>
+                    <span className="match-copy">
+                      <strong>{match.title}</strong>
+                      <span>
+                        {match.category}
+                        {" / "}
+                        {formatMatchTime(match.date)}
+                        {match.popular ? " / Popular" : ""}
+                      </span>
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <div className="empty-history">
+                  {matchStatus === "idle" ? "No matches loaded" : matchStatus === "loading" ? "Finding matches" : "No matches"}
+                </div>
+              )}
+            </div>
+          </section>
+
           <form
             className="load-form"
             onSubmit={(event) => {
@@ -337,6 +516,22 @@ export default function App() {
   );
 }
 
+function matchSummary(visible: number, total: number, status: MatchStatus) {
+  if (status === "loading") {
+    return "Finding matches";
+  }
+
+  if (status === "error") {
+    return "Streamed unavailable";
+  }
+
+  if (status === "ready") {
+    return visible === total ? `${total} matches` : `${visible} of ${total} matches`;
+  }
+
+  return "Streamed API";
+}
+
 function historySummary(count: number, status: GlobalHistoryStatus) {
   if (status === "online") {
     return count ? `${count} saved globally` : "Shared globally";
@@ -347,6 +542,10 @@ function historySummary(count: number, status: GlobalHistoryStatus) {
   }
 
   return "Global history offline";
+}
+
+function isMatchFeed(value: string): value is MatchFeed {
+  return value === "live" || value === "today" || value === "all" || value === "popular";
 }
 
 function Player({
